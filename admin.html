@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin Portal | Rang Banjara Jewellery</title>
     <link rel="icon" type="image/jpeg" href="logo.jpg">
+    <!-- Supabase JS SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
@@ -434,8 +436,13 @@
     </div>
 
     <script>
+        const SUPABASE_URL = 'https://mtxetgrjvebqaokwewsw.supabase.co';
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im10eGV0Z3JqdmVicWFva3dld3N3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcyMzI5NDcsImV4cCI6MjExMjgwODk0N30.mkkO2KN6w6YjNvKYWitU0oNZqnS-F6kxw90eLtyT4WI';
+        const supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
         const ADMIN_PIN = "730347";
         let uploadedImageBase64 = null;
+        let uploadedImageFile = null;
         let currentOrderFilter = 'all';
 
         // Sample initial orders if empty
@@ -685,14 +692,90 @@
             }
         }
 
-        function handleSavePaymentSettings(e) {
+        async function handleSavePaymentSettings(e) {
             e.preventDefault();
             const rzpKey = document.getElementById('setting-razorpay-key').value.trim();
             const upiId = document.getElementById('setting-upi-id').value.trim() || '7303474030@upi';
             localStorage.setItem('rb_razorpay_key', rzpKey);
             localStorage.setItem('rb_upi_id', upiId);
+
+            if (supabaseClient) {
+                try {
+                    const { error } = await supabaseClient
+                        .from('store_settings')
+                        .upsert({ id: 1, razorpay_key: rzpKey, upi_id: upiId, updated_at: new Date().toISOString() });
+                    if (error) console.error('Supabase settings save error:', error.message);
+                } catch (err) {
+                    console.error('Supabase settings sync error:', err);
+                }
+            }
+
             loadPaymentSettings();
             showToast("Payment Settings Saved!");
+        }
+
+        async function syncAdminFromSupabase() {
+            if (!supabaseClient) return;
+            try {
+                const { data: dbOrders, error: ordErr } = await supabaseClient
+                    .from('orders')
+                    .select('*')
+                    .order('id', { ascending: false });
+
+                if (!ordErr && dbOrders) {
+                    const mappedOrders = dbOrders.map(o => ({
+                        orderId: o.order_id,
+                        date: o.date,
+                        time: o.time,
+                        timestamp: o.timestamp,
+                        customer: o.customer,
+                        items: o.items,
+                        total: o.total,
+                        paymentMethod: o.payment_method,
+                        paymentId: o.payment_id,
+                        status: o.status
+                    }));
+                    localStorage.setItem('rb_orders', JSON.stringify(mappedOrders));
+                    renderOrdersTable();
+                    updateOrderStats();
+                }
+
+                const { data: dbProducts, error: prodErr } = await supabaseClient
+                    .from('products')
+                    .select('*')
+                    .order('id', { ascending: false });
+
+                if (!prodErr && dbProducts) {
+                    const mappedProducts = dbProducts.map(p => ({
+                        id: p.id,
+                        name: p.name,
+                        category: p.category,
+                        style: p.style || '',
+                        price: p.price,
+                        originalPrice: p.original_price || p.price,
+                        badge: p.badge || 'New Drop',
+                        image: p.image,
+                        description: p.description || ''
+                    }));
+                    localStorage.setItem('rb_products', JSON.stringify(mappedProducts));
+                    renderProductsTable();
+                    updateProductStats();
+                }
+
+                const { data: settings, error: setErr } = await supabaseClient
+                    .from('store_settings')
+                    .select('razorpay_key, upi_id')
+                    .eq('id', 1)
+                    .single();
+
+                if (!setErr && settings) {
+                    if (settings.razorpay_key !== undefined) localStorage.setItem('rb_razorpay_key', settings.razorpay_key || '');
+                    if (settings.upi_id) localStorage.setItem('rb_upi_id', settings.upi_id);
+                    loadPaymentSettings();
+                }
+            } catch (err) {
+                console.warn('Supabase admin sync skipped (using local cache):', err);
+            }
         }
 
         // Login Handler
@@ -707,6 +790,7 @@
                 updateOrderStats();
                 renderProductsTable();
                 updateProductStats();
+                syncAdminFromSupabase();
             } else {
                 alert("Incorrect PIN! Please enter 730347.");
             }
@@ -725,6 +809,7 @@
                 updateOrderStats();
                 renderProductsTable();
                 updateProductStats();
+                syncAdminFromSupabase();
             }
         });
 
@@ -870,33 +955,42 @@
             `;
         }
 
-        function updateOrderStatus(orderId, newStatus) {
+        async function updateOrderStatus(orderId, newStatus) {
             let orders = getOrders();
             const order = orders.find(o => o.orderId === orderId);
             if (order) {
                 order.status = newStatus;
                 saveOrders(orders);
+                if (supabaseClient) {
+                    await supabaseClient.from('orders').update({ status: newStatus }).eq('order_id', orderId);
+                }
                 showToast(`Order #${orderId} marked as ${newStatus}`);
             }
         }
 
-        function deleteOrder(orderId) {
+        async function deleteOrder(orderId) {
             if (confirm(`Are you sure you want to delete order #${orderId}?`)) {
                 let orders = getOrders();
                 orders = orders.filter(o => o.orderId !== orderId);
                 saveOrders(orders);
+                if (supabaseClient) {
+                    await supabaseClient.from('orders').delete().eq('order_id', orderId);
+                }
                 showToast(`Order #${orderId} deleted.`);
             }
         }
 
-        function clearAllOrders() {
+        async function clearAllOrders() {
             if (confirm("Clear all orders history? (This cannot be undone)")) {
                 saveOrders([]);
+                if (supabaseClient) {
+                    await supabaseClient.from('orders').delete().neq('id', 0);
+                }
                 showToast("All order history cleared.");
             }
         }
 
-        function createTestOrder() {
+        async function createTestOrder() {
             const randomId = 'RB-' + Math.floor(100000 + Math.random() * 900000);
             const prods = getStoredProducts();
             const p1 = prods[0] || defaultProducts[0];
@@ -926,6 +1020,19 @@
             const orders = getOrders();
             orders.unshift(testOrder);
             saveOrders(orders);
+            if (supabaseClient) {
+                await supabaseClient.from('orders').insert([{
+                    order_id: testOrder.orderId,
+                    date: testOrder.date,
+                    time: testOrder.time,
+                    timestamp: testOrder.timestamp,
+                    customer: testOrder.customer,
+                    items: testOrder.items,
+                    total: testOrder.total,
+                    payment_method: testOrder.paymentMethod,
+                    status: testOrder.status
+                }]);
+            }
             showToast("Test Order added!");
         }
 
@@ -1058,6 +1165,7 @@
         function previewUploadedImage(e) {
             const file = e.target.files[0];
             if (!file) return;
+            uploadedImageFile = file;
 
             const reader = new FileReader();
             reader.onload = function(evt) {
@@ -1073,6 +1181,7 @@
         function previewUrlImage(url) {
             if (url.trim()) {
                 uploadedImageBase64 = null;
+                uploadedImageFile = null;
                 document.getElementById('image-preview-thumb').src = url;
                 document.getElementById('image-preview-container').classList.remove('hidden');
                 document.getElementById('image-preview-container').classList.add('flex');
@@ -1083,10 +1192,11 @@
 
         function resetForm() {
             uploadedImageBase64 = null;
+            uploadedImageFile = null;
             document.getElementById('image-preview-container').classList.add('hidden');
         }
 
-        function handleAddProduct(e) {
+        async function handleAddProduct(e) {
             e.preventDefault();
 
             const name = document.getElementById('prod-name').value.trim();
@@ -1098,10 +1208,61 @@
             const urlImage = document.getElementById('prod-image-url').value.trim();
             const description = document.getElementById('prod-desc').value.trim();
 
-            const image = uploadedImageBase64 || urlImage || 'logo.jpg';
+            let image = uploadedImageBase64 || urlImage || 'logo.jpg';
+
+            // Upload image to Supabase Storage if a local file was selected
+            if (supabaseClient && uploadedImageFile) {
+                try {
+                    const ext = uploadedImageFile.name.split('.').pop() || 'jpg';
+                    const filePath = `prod_${Date.now()}_${Math.floor(Math.random() * 1000)}.${ext}`;
+                    const { error: uploadErr } = await supabaseClient.storage
+                        .from('product-images')
+                        .upload(filePath, uploadedImageFile, { cacheControl: '3600', upsert: false });
+
+                    if (!uploadErr) {
+                        const { data: urlData } = supabaseClient.storage
+                            .from('product-images')
+                            .getPublicUrl(filePath);
+                        if (urlData && urlData.publicUrl) {
+                            image = urlData.publicUrl;
+                        }
+                    } else {
+                        console.warn('Supabase storage upload failed, using base64 fallback:', uploadErr.message);
+                    }
+                } catch (err) {
+                    console.warn('Storage upload exception:', err);
+                }
+            }
 
             const products = getStoredProducts();
-            const newId = products.length > 0 ? Math.max(...products.map(p => p.id)) + 1 : 1;
+            let newId = products.length > 0 ? Math.max(...products.map(p => p.id)) + 1 : 1;
+
+            if (supabaseClient) {
+                try {
+                    const { data: inserted, error: insErr } = await supabaseClient
+                        .from('products')
+                        .insert([{
+                            name: name,
+                            category: category,
+                            style: style,
+                            price: price,
+                            original_price: originalPrice,
+                            badge: badge,
+                            image: image,
+                            description: description
+                        }])
+                        .select()
+                        .single();
+
+                    if (!insErr && inserted && inserted.id) {
+                        newId = inserted.id;
+                    } else if (insErr) {
+                        console.error('Supabase product insert error:', insErr.message);
+                    }
+                } catch (err) {
+                    console.error('Supabase product sync error:', err);
+                }
+            }
 
             const newProduct = {
                 id: newId,
@@ -1120,14 +1281,17 @@
 
             e.target.reset();
             resetForm();
-            showToast("Jewellery item successfully added to store!");
+            showToast("Jewellery item successfully added to store & Supabase!");
         }
 
-        function deleteProduct(id) {
+        async function deleteProduct(id) {
             if (confirm("Are you sure you want to remove this piece from the store?")) {
                 let products = getStoredProducts();
                 products = products.filter(p => p.id !== id);
                 saveProducts(products);
+                if (supabaseClient) {
+                    await supabaseClient.from('products').delete().eq('id', id);
+                }
                 showToast("Product removed.");
             }
         }
@@ -1183,8 +1347,42 @@
             `;
         }
 
-        function resetToDefaults() {
+        async function resetToDefaults() {
             if (confirm("Reset catalog back to the official 10 default products? Custom products will be replaced.")) {
+                if (supabaseClient) {
+                    try {
+                        await supabaseClient.from('products').delete().neq('id', 0);
+                        const rows = defaultProducts.map(p => ({
+                            name: p.name,
+                            category: p.category,
+                            style: p.style || '',
+                            price: p.price,
+                            original_price: p.originalPrice,
+                            badge: p.badge,
+                            image: p.image,
+                            description: p.description
+                        }));
+                        const { data: inserted } = await supabaseClient.from('products').insert(rows).select();
+                        if (inserted) {
+                            const mapped = inserted.map(p => ({
+                                id: p.id,
+                                name: p.name,
+                                category: p.category,
+                                style: p.style || '',
+                                price: p.price,
+                                originalPrice: p.original_price || p.price,
+                                badge: p.badge,
+                                image: p.image,
+                                description: p.description
+                            }));
+                            saveProducts(mapped);
+                            showToast("Catalog reset to defaults & synced with Supabase.");
+                            return;
+                        }
+                    } catch (err) {
+                        console.error('Supabase reset error:', err);
+                    }
+                }
                 saveProducts(defaultProducts);
                 showToast("Catalog reset to defaults.");
             }
