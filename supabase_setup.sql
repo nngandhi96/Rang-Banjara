@@ -49,7 +49,13 @@ INSERT INTO public.store_settings (id, razorpay_key, upi_id)
 VALUES (1, '', '7303474030@upi')
 ON CONFLICT (id) DO NOTHING;
 
--- 4. ENABLE ROW LEVEL SECURITY & PUBLIC POLICIES (For static storefront + admin)
+-- 4. GRANT PERMISSIONS & ENABLE ROW LEVEL SECURITY (For static storefront + admin)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL ON TABLE public.products TO anon, authenticated;
+GRANT ALL ON TABLE public.orders TO anon, authenticated;
+GRANT ALL ON TABLE public.store_settings TO anon, authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.store_settings ENABLE ROW LEVEL SECURITY;
